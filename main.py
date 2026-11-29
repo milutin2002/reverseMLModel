@@ -21,8 +21,11 @@ def load_tensor_info(g):
         dim_info[vi.name] = (dims(tt.shape), dtype_name(tt.elem_type))
     weigths={}
     for vi in g.initializer:
-        weigths[vi.name]=(list(vi.dims),dtype_name(tt.elem_type))
-    return  dim_info,weigths
+        weigths[vi.name]=(list(vi.dims),dtype_name(vi.data_type))
+    constants={}
+    print(g.input)
+    graph_inputs={ i.name for i in g.input if i.name not in weigths}
+    return  dim_info,weigths,graph_inputs
 
 graph=load_model("yolov8n.onnx")
-print(load_tensor_info(graph)[1])
+print(load_tensor_info(graph)[2])

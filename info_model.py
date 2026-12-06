@@ -1,6 +1,12 @@
 import ast
 
+import numpy as np
+import cv2 as cv
+
 import onnx
+import onnxruntime
+
+import onnxruntime as ort
 from onnx import helper,numpy_helper, shape_inference
 
 
@@ -33,6 +39,8 @@ def load_constants(g):
                     }
     return constants
 
+def get_weights(g):
+    return {t.name: numpy_helper.to_array(t) for t in g.initializer},{t.name:dtype_name(t.data_type) for t in g.initializer}
 
 
 def operand(name,weights,shapes,weight_dtypes,dim_info=None,constants=None,graph_input=None):
@@ -64,6 +72,30 @@ def module_path(n):
     return n.name
 
 
+def save_weights(g):
+    for w in g.initializer:
+        np.save(f"weights/{w.name.replace('/','_')}",numpy_helper.to_array(w))
+
+def save_intermediates(model_name,input):
+    image=cv.resize(cv.imread(input),(640,640))
+    x=image[:,:,::-1].transpose(2,0,1)[None].astype(np.float32)/255.0
+
+    model=onnx.load_model(model_name)
+    names=[out for node in model.graph.node for out in node.output]
+    ops = [node.op_type for node in model.graph.node for out in node.output]
+
+    for name in names:
+        model.graph.output.append(onnx.ValueInfoProto(name=name))
+
+    orts=ort.SessionOptions()
+    orts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    session=ort.InferenceSession(model.SerializeToString(),orts)
+    results=session.run(names,{"images":x})
+
+    for i, (op,value) in enumerate(zip(ops,results)):
+        np.save(f"intermediates/{i:05d}_{op}.npy",value)
+
+
 
 def load_tensor_info(g):
     dim_info = {}
@@ -71,13 +103,12 @@ def load_tensor_info(g):
         tt = vi.type.tensor_type
         dim_info[vi.name] = (dims(tt.shape), dtype_name(tt.elem_type))
 
-    print(dim_info)
-    weigths={t.name: numpy_helper.to_array(t) for t in g.initializer}
 
-    weigths_dtypes={t.name:dtype_name(t.data_type) for t in g.initializer}
+    weigths,weigths_dtypes=get_weights(g)
+
+
     shapes = {vi.name: dims(vi.type.tensor_type.shape)
               for vi in [*g.input, *g.value_info, *g.output]}
-
 
     constants=load_constants(g)
 

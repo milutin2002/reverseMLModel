@@ -1,3 +1,5 @@
 *.onnx
 *.pt
 .venv
+weights
+intermediates

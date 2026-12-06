@@ -11,4 +11,4 @@ def overview(model):
     for name,child in model.named_children():
         print(f"  {name:<30} {type(child).__name__:<30} {num_params(child) / 1e6:.2f}M")
         for sub_name, sub in child.named_children():  # one level deeper
-            print(f"    {name}.{sub_name:<26} {type(sub).__name__:<28} {num_params(sub) / 1e6:.2f}M")
+            print(f"    {name}.{sub_name:<26} {type(sub).__name__:<28} {num_params(sub)}")

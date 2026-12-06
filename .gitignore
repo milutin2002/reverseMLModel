@@ -7,3 +7,5 @@ models/*/intermediates
 models/*/output
 models/*/info.json
 models
+intermediates
+weights

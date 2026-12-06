@@ -1,5 +1,9 @@
 *.onnx
 *.pt
 .venv
-weights
-intermediates
+__pycache__
+models/*/weights
+models/*/intermediates
+models/*/output
+models/*/info.json
+models

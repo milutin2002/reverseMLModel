@@ -1,14 +1,41 @@
+from collections import Counter, defaultdict
 
-import torch.nn as nn
+import numpy as np
 
-def num_params(module):
-    return sum(p.numel() for p in module.parameters())
+from block import block_key
 
 
-def overview(model):
-    print(f"{type(model).__name__}: {num_params(model)/1e6:.2f}")
-    print("main parts")
-    for name,child in model.named_children():
-        print(f"  {name:<30} {type(child).__name__:<30} {num_params(child) / 1e6:.2f}M")
-        for sub_name, sub in child.named_children():  # one level deeper
-            print(f"    {name}.{sub_name:<26} {type(sub).__name__:<28} {num_params(sub)}")
+def fmt_params(n):
+    return f"{n / 1e6:.2f}M" if n >= 1e5 else str(n)
+
+
+def overview(name, g, records, depth=2):
+    weight_sizes = {t.name: int(np.prod(t.dims)) for t in g.initializer}
+    total = sum(weight_sizes.values())
+
+    print(f"{name}: {fmt_params(total)} params, {len(records)} nodes")
+    print("inputs:")
+    for i in g.input:
+        if i.name not in weight_sizes:
+            print(f"  {i.name}")
+    print("outputs:")
+    for o in g.output:
+        print(f"  {o.name}")
+
+    ops = Counter(r["op_type"] for r in records)
+    print("op types:")
+    for op, c in ops.most_common():
+        print(f"  {op:<24} {c}")
+
+    for d in range(1, depth + 1):
+        params, nodes, seen = defaultdict(int), defaultdict(int), defaultdict(set)
+        for r in records:
+            k = block_key(r["path"], d)
+            nodes[k] += 1
+            for x in r["inputs"]:
+                if x["kind"] == "weight" and x["name"] not in seen[k]:
+                    seen[k].add(x["name"])
+                    params[k] += weight_sizes[x["name"]]
+        print(f"blocks (depth {d}):")
+        for k in nodes:
+            print(f"  {'  ' * (d - 1)}{k:<40} {nodes[k]:>5} nodes  {fmt_params(params[k]):>10}")

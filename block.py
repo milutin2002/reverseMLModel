@@ -3,7 +3,8 @@ from collections import  defaultdict
 
 def block_key(path,depth):
     parts=path.strip("/").split("/")
-    return "/".join(parts[:depth]) if len(parts) >depth else "<root>"
+    # last part is the op itself; nodes shallower than depth go to their parent block
+    return "/".join(parts[:min(depth, len(parts) - 1)]) or "<root>"
 
 def signature(item):
     return tuple(r["op_type"] for r in item)

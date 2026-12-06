@@ -1,29 +1,37 @@
 import ast
+import os
 
 import numpy as np
 import cv2 as cv
 
 import onnx
-import onnxruntime
-
 import onnxruntime as ort
-from onnx import helper,numpy_helper, shape_inference
+from onnx import helper, numpy_helper, shape_inference
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 
 def attr_value(a):
     v = helper.get_attribute_value(a)
     return v.decode() if isinstance(v, bytes) else v
 
+
 def dims(shape_proto):
     return [d.dim_value or d.dim_param or "?" for d in shape_proto.dim]
+
 
 def dtype_name(elem_type):
     return onnx.TensorProto.DataType.Name(elem_type).lower() if elem_type else None
 
-def load_model(name):
-    model = shape_inference.infer_shapes(onnx.load("yolov8n.onnx"))
-    g = model.graph
-    return g
+
+def safe_name(name):
+    return name.replace("/", "_").replace(":", "_")
+
+
+def load_model(path):
+    model = shape_inference.infer_shapes(onnx.load(path))
+    return model.graph
+
 
 def load_constants(g):
     constants = {}
@@ -39,62 +47,36 @@ def load_constants(g):
                     }
     return constants
 
+
 def get_weights(g):
-    return {t.name: numpy_helper.to_array(t) for t in g.initializer},{t.name:dtype_name(t.data_type) for t in g.initializer}
+    return ({t.name: numpy_helper.to_array(t) for t in g.initializer},
+            {t.name: dtype_name(t.data_type) for t in g.initializer})
 
 
-def operand(name,weights,shapes,weight_dtypes,dim_info=None,constants=None,graph_input=None):
-    dim_info=dim_info or {}
-    constants=constants or {}
-    graph_input= graph_input or {}
+def operand(name, weights, weight_dtypes, dim_info, constants, graph_inputs):
     if name in weights:
         w = weights[name]
-        dtype = weight_dtypes.get(name)
-        return {"name": name, "kind": "weight", "shape": list(w.shape),"dtype":dtype,
-                    "value": w.ravel().tolist() if w.size <= 8 else None}
+        return {"name": name, "kind": "weight", "shape": list(w.shape), "dtype": weight_dtypes.get(name),
+                "value": w.ravel().tolist() if w.size <= 8 else None}
     if name in constants:
-        c=constants[name]
+        c = constants[name]
         return {"name": name, "kind": "constant", "shape": c["shape"], "dtype": c["dtype"],
                 "value": c["value"]}
-    shape,dtype=dim_info.get(name)
-    kind= "input" if name in graph_input else "activation"
-    return {"name": name, "kind": "activation", "shape": shapes.get(name),"dtype":dtype, "value": None}
+    shape, dtype = dim_info.get(name, (None, None))
+    kind = "input" if name in graph_inputs else "activation"
+    return {"name": name, "kind": kind, "shape": shape, "dtype": dtype, "value": None}
+
 
 def module_path(n):
     for p in n.metadata_props:
-        if p.key=="pkg.torch.onnx.name_scopes":
-            scopes=ast.literal_eval(p.value)
-        parts,prev=[],""
-        for s in scopes[1,-1]:
-            parts.append(s[len(prev)+1:] if prev else s)
-            prev=s
-        return "/" + "/".join(parts + [scopes[-1]])
+        if p.key == "pkg.torch.onnx.name_scopes":
+            scopes = ast.literal_eval(p.value)
+            parts, prev = [], ""
+            for s in scopes[1:-1]:
+                parts.append(s[len(prev) + 1:] if prev else s)
+                prev = s
+            return "/" + "/".join(parts + [scopes[-1]])
     return n.name
-
-
-def save_weights(g):
-    for w in g.initializer:
-        np.save(f"weights/{w.name.replace('/','_')}",numpy_helper.to_array(w))
-
-def save_intermediates(model_name,input):
-    image=cv.resize(cv.imread(input),(640,640))
-    x=image[:,:,::-1].transpose(2,0,1)[None].astype(np.float32)/255.0
-
-    model=onnx.load_model(model_name)
-    names=[out for node in model.graph.node for out in node.output]
-    ops = [node.op_type for node in model.graph.node for out in node.output]
-
-    for name in names:
-        model.graph.output.append(onnx.ValueInfoProto(name=name))
-
-    orts=ort.SessionOptions()
-    orts.graph_optimization_level=ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    session=ort.InferenceSession(model.SerializeToString(),orts)
-    results=session.run(names,{"images":x})
-
-    for i, (op,value) in enumerate(zip(ops,results)):
-        np.save(f"intermediates/{i:05d}_{op}.npy",value)
-
 
 
 def load_tensor_info(g):
@@ -103,25 +85,126 @@ def load_tensor_info(g):
         tt = vi.type.tensor_type
         dim_info[vi.name] = (dims(tt.shape), dtype_name(tt.elem_type))
 
+    weights, weight_dtypes = get_weights(g)
+    constants = load_constants(g)
+    graph_inputs = {i.name for i in g.input if i.name not in weights}
 
-    weigths,weigths_dtypes=get_weights(g)
+    def op(x):
+        return operand(x, weights, weight_dtypes, dim_info, constants, graph_inputs)
 
-
-    shapes = {vi.name: dims(vi.type.tensor_type.shape)
-              for vi in [*g.input, *g.value_info, *g.output]}
-
-    constants=load_constants(g)
-
-    graph_inputs={ i.name for i in g.input if i.name not in weigths}
-    records=[]
-    for i,n in enumerate(g.node):
+    records = []
+    for i, n in enumerate(g.node):
         records.append({
             "index": i,
             "name": n.name,
             "op_type": n.op_type,
-            "path":module_path(n),
+            "path": module_path(n),
             "attrs": {a.name: attr_value(a) for a in n.attribute},
-            "inputs": [operand(x,weigths,shapes,weigths_dtypes,dim_info) for x in n.input if x],
-            "outputs": [operand(x,weigths,shapes,weigths_dtypes,dim_info) for x in n.output]
+            "inputs": [op(x) for x in n.input if x],
+            "outputs": [op(x) for x in n.output if x],
         })
     return records
+
+
+def save_weights(g, out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    for w in g.initializer:
+        np.save(os.path.join(out_dir, safe_name(w.name)), numpy_helper.to_array(w))
+
+
+# ---------------------------------------------------------------- inputs
+
+NP_DTYPES = {
+    "tensor(float)": np.float32, "tensor(float16)": np.float16, "tensor(double)": np.float64,
+    "tensor(int64)": np.int64, "tensor(int32)": np.int32, "tensor(int8)": np.int8,
+    "tensor(uint8)": np.uint8, "tensor(bool)": np.bool_,
+}
+
+
+def concrete_shape(shape):
+    # dynamic dims (None / "batch") -> 1
+    return [d if isinstance(d, int) and d > 0 else 1 for d in shape]
+
+
+def load_image(path, inp):
+    shape = concrete_shape(inp.shape)
+    nchw = len(shape) == 4 and shape[1] in (1, 3)
+    c, h, w = (shape[1], shape[2], shape[3]) if nchw else (shape[3], shape[1], shape[2])
+    img = cv.imread(path, cv.IMREAD_GRAYSCALE if c == 1 else cv.IMREAD_COLOR)
+    if img is None:
+        raise ValueError(f"cannot read image {path}")
+    img = cv.resize(img, (w, h))
+    if c == 1:
+        img = img[:, :, None]
+    else:
+        img = img[:, :, ::-1]  # BGR -> RGB
+    x = img.astype(np.float32) / 255.0
+    if nchw:
+        x = x.transpose(2, 0, 1)
+    return x[None].astype(NP_DTYPES.get(inp.type, np.float32))
+
+
+def load_feeds(path, session):
+    """Build an input feed dict for one input file (.npy, .npz or image)."""
+    inputs = session.get_inputs()
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".npz":
+        data = np.load(path)
+        return {i.name: data[i.name] for i in inputs}
+    if len(inputs) != 1:
+        raise ValueError(f"{path}: model has {len(inputs)} inputs, use an .npz with keys "
+                         f"{[i.name for i in inputs]}")
+    inp = inputs[0]
+    if ext == ".npy":
+        return {inp.name: np.load(path).astype(NP_DTYPES.get(inp.type, np.float32))}
+    if ext in IMAGE_EXTS:
+        return {inp.name: load_image(path, inp)}
+    raise ValueError(f"unsupported input file {path}")
+
+
+def random_feeds(session, seed=0):
+    rng = np.random.default_rng(seed)
+    feeds = {}
+    for i in session.get_inputs():
+        dt = NP_DTYPES.get(i.type, np.float32)
+        shape = concrete_shape(i.shape)
+        if np.issubdtype(dt, np.floating):
+            feeds[i.name] = rng.random(shape).astype(dt)
+        else:
+            feeds[i.name] = np.zeros(shape, dtype=dt)
+    return feeds
+
+
+def capture_session(model_path):
+    """Session that exposes every node output as a graph output."""
+    model = onnx.load(model_path)
+    out_names = [o.name for o in model.graph.output]
+    node_outs = [(node.op_type, out) for node in model.graph.node for out in node.output if out]
+
+    existing = set(out_names)
+    for _, name in node_outs:
+        if name not in existing:
+            model.graph.output.append(onnx.ValueInfoProto(name=name))
+            existing.add(name)
+
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    session = ort.InferenceSession(model.SerializeToString(), opts, providers=["CPUExecutionProvider"])
+    return session, node_outs, out_names
+
+
+def save_intermediates(session, node_outs, out_names, feeds, inter_dir, output_dir):
+    os.makedirs(inter_dir, exist_ok=True)
+    os.makedirs(output_dir, exist_ok=True)
+
+    names = [n for _, n in node_outs]
+    results = dict(zip(names, session.run(names, feeds)))
+
+    for i, (op, name) in enumerate(node_outs):
+        np.save(os.path.join(inter_dir, f"{i:05d}_{op}_{safe_name(name)}.npy"), results[name])
+
+    missing = [n for n in out_names if n not in results]
+    if missing:  # graph outputs that are also graph inputs/initializers
+        results.update(zip(missing, session.run(missing, feeds)))
+    for name in out_names:
+        np.save(os.path.join(output_dir, f"{safe_name(name)}.npy"), results[name])

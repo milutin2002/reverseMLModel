@@ -1,11 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# virtual environments
+.venv/
+venv/
+
+# local tool settings
+.claude/settings.local.json
+
+# models and generated data
 *.onnx
+*.onnx.data
 *.pt
-.venv
-__pycache__
-models/*/weights
-models/*/intermediates
-models/*/output
-models/*/info.json
-models
-intermediates
-weights
+models/
+intermediates/
+weights/

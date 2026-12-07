@@ -2,6 +2,28 @@
 
 Inspect any ONNX model: per-node info, weights, block overview and every intermediate tensor.
 
+## Installation
+
+Requires Python 3.10+.
+
+```
+git clone https://github.com/milutin2002/reverseMLModel.git
+cd reverseMLModel
+
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
+pip install -r requirements.txt
+```
+
+Or install the packages directly:
+
+```
+pip install numpy onnx onnxruntime opencv-python
+```
+
+The `make` commands use `.venv/bin/python` automatically when it exists.
+
 ## Layout
 
 ```

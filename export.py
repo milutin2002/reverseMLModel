@@ -51,7 +51,9 @@ def export(model,out_path,*args,part=None,dynamo=False,inputs_path=None,**kwargs
         module=model.get_submodule(part)
         args,kwargs=record_inputs(model,part,*args,**kwargs)
     with torch.no_grad():
-        torch.onnx.export(module,args,out_path,kwargs=kwargs,opset_version=18,dynamo=dynamo)
+        # no constant folding: keep every op in the graph
+        torch.onnx.export(module,args,out_path,kwargs=kwargs,opset_version=18,dynamo=dynamo,
+                          do_constant_folding=False)
     print(f"exported {part or 'whole model'} -> {out_path}")
     save_and_check(module,args, kwargs, out_path, inputs_path)
     return args,kwargs

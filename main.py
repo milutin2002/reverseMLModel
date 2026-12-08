@@ -1,6 +1,8 @@
 """Inspect ONNX models laid out as:
 
 models/<name>/
+    build_model.py     optional: build_model() + build_input() -> exported to <name>.onnx
+    <name>.pt          weights used by build_model.py
     <name>.onnx        the model (any single *.onnx in the folder also works)
     inputs/            images, .npy or .npz (one key per model input) files
     weights/           written by `info`
@@ -8,10 +10,13 @@ models/<name>/
     intermediates/<input>/  written by `capture`
     output/<input>/         written by `capture`
 
-Usage: python main.py {capture,overview,info} [model ...]   (no model = all)
+Usage: python main.py {parts,export,capture,overview,info} [model ...]   (no model = all)
+
+overview/info/capture export first when the folder has build_model.py but no .onnx yet.
 """
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import sys
@@ -19,10 +24,11 @@ import sys
 from block import group_blocks, find_repeats
 from info_model import (load_model, load_tensor_info, save_weights, capture_session,
                         load_feeds, random_feeds, save_intermediates, IMAGE_EXTS)
-from model_overview import overview
+from model_overview import overview, torch_overview
 
 MODELS_DIR = "models"
 INPUT_EXTS = IMAGE_EXTS | {".npy", ".npz"}
+BUILD_FILE = "build_model.py"
 
 
 def find_onnx(model_dir, name):
@@ -30,12 +36,43 @@ def find_onnx(model_dir, name):
     if os.path.isfile(preferred):
         return preferred
     found = sorted(glob.glob(os.path.join(model_dir, "*.onnx")))
-    if len(found) != 1:
-        raise SystemExit(f"{model_dir}: expected {name}.onnx or exactly one *.onnx, found {len(found)}")
-    return found[0]
+    if len(found) == 1:
+        return found[0]
+    if not found and os.path.isfile(os.path.join(model_dir, BUILD_FILE)):
+        return export_model(name, model_dir)
+    raise SystemExit(f"{model_dir}: expected {name}.onnx, exactly one *.onnx, or {BUILD_FILE}; "
+                     f"found {len(found)} .onnx")
 
 
-def resolve_models(names):
+def load_build_module(name, model_dir):
+    path = os.path.join(model_dir, BUILD_FILE)
+    if not os.path.isfile(path):
+        raise SystemExit(f"{model_dir}: no {BUILD_FILE}")
+    spec = importlib.util.spec_from_file_location(f"build_model_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for fn in ("build_model", "build_input"):
+        if not callable(getattr(module, fn, None)):
+            raise SystemExit(f"{path}: must define {fn}()")
+    return module
+
+
+def export_model(name, model_dir):
+    """Run models/<name>/build_model.py and export it to models/<name>/<name>.onnx."""
+    from export import export  # needs torch, so only imported when exporting
+
+    build = load_build_module(name, model_dir)
+    model, x = build.build_model(), build.build_input()
+    args = tuple(x) if isinstance(x, (tuple, list)) else (x,)
+    out_path = os.path.join(model_dir, f"{name}.onnx")
+    os.makedirs(os.path.join(model_dir, "inputs"), exist_ok=True)
+    print(f"[{name}] exporting with {BUILD_FILE}")
+    export(model, out_path, *args, part=getattr(build, "PART", None),
+           inputs_path=os.path.join(model_dir, "inputs", f"{name}.npz"))
+    return out_path
+
+
+def resolve_models(names, need_onnx=True):
     if not names:
         names = sorted(d for d in os.listdir(MODELS_DIR)
                        if os.path.isdir(os.path.join(MODELS_DIR, d)))
@@ -44,7 +81,7 @@ def resolve_models(names):
         d = os.path.join(MODELS_DIR, n)
         if not os.path.isdir(d):
             raise SystemExit(f"no such model folder: {d}")
-        models.append((n, d, find_onnx(d, n)))
+        models.append((n, d, find_onnx(d, n) if need_onnx else None))
     return models
 
 
@@ -93,7 +130,15 @@ def cmd_info(name, model_dir, onnx_path):
     print(f"[{name}] wrote info.json and {len(g.initializer)} weights to {model_dir}")
 
 
-COMMANDS = {"capture": cmd_capture, "overview": cmd_overview, "info": cmd_info}
+def cmd_export(name, model_dir, onnx_path):
+    export_model(name, model_dir)
+
+
+def cmd_parts(name, model_dir, onnx_path):
+    torch_overview(load_build_module(name, model_dir).build_model())
+
+
+COMMANDS = {"parts": cmd_parts, "export": cmd_export, "capture": cmd_capture, "overview": cmd_overview, "info": cmd_info}
 
 
 def main(argv=None):
@@ -101,7 +146,11 @@ def main(argv=None):
     p.add_argument("command", choices=COMMANDS)
     p.add_argument("models", nargs="*", help="model folder names under models/ (default: all)")
     args = p.parse_args(argv)
-    for name, model_dir, onnx_path in resolve_models(args.models):
+    exporting = args.command in ("export", "parts")  # both use build_model.py, not the .onnx
+    models = resolve_models(args.models, need_onnx=not exporting)
+    if exporting and not args.models:  # all: only folders that can be exported
+        models = [m for m in models if os.path.isfile(os.path.join(m[1], BUILD_FILE))]
+    for name, model_dir, onnx_path in models:
         COMMANDS[args.command](name, model_dir, onnx_path)
 
 

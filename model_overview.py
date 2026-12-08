@@ -27,15 +27,41 @@ def overview(name, g, records, depth=2):
     for op, c in ops.most_common():
         print(f"  {op:<24} {c}")
 
+    levels = []  # per depth: block -> [nodes, params, seen weights]
     for d in range(1, depth + 1):
-        params, nodes, seen = defaultdict(int), defaultdict(int), defaultdict(set)
+        stats = defaultdict(lambda: [0, 0, set()])
         for r in records:
-            k = block_key(r["path"], d)
-            nodes[k] += 1
+            s = stats[block_key(r["path"], d)]
+            s[0] += 1
             for x in r["inputs"]:
-                if x["kind"] == "weight" and x["name"] not in seen[k]:
-                    seen[k].add(x["name"])
-                    params[k] += weight_sizes[x["name"]]
-        print(f"blocks (depth {d}):")
-        for k in nodes:
-            print(f"  {'  ' * (d - 1)}{k:<40} {nodes[k]:>5} nodes  {fmt_params(params[k]):>10}")
+                if x["kind"] == "weight" and x["name"] not in s[2]:
+                    s[2].add(x["name"])
+                    s[1] += weight_sizes[x["name"]]
+        levels.append(stats)
+
+    def show(k, d, label):
+        n, p, _ = levels[d - 1][k]
+        pct = f"{100 * p / total:.1f}" if total else "-"
+        print(f"  {'  ' * (d - 1) + label:<40} {n:>6} {fmt_params(p):>10} {pct:>6}")
+        if d < depth:  # sub-blocks right under their parent
+            for c in levels[d]:
+                if c.startswith(k + "/"):
+                    show(c, d + 1, c[len(k) + 1:])
+
+    print(f"\n  {'block':<40} {'nodes':>6} {'params':>10} {'%':>6}")
+    for k in levels[0]:
+        show(k, 1, k)
+
+
+def num_params(module):
+    return sum(p.numel() for p in module.parameters())
+
+
+def torch_overview(model):
+    """Main parts of a PyTorch model (two levels of submodules) with their param counts."""
+    print(f"{type(model).__name__}: {num_params(model)/1e6:.2f}")
+    print("main parts")
+    for name,child in model.named_children():
+        print(f"  {name:<30} {type(child).__name__:<30} {num_params(child) / 1e6:.2f}M")
+        for sub_name, sub in child.named_children():  # one level deeper
+            print(f"    {name}.{sub_name:<26} {type(sub).__name__:<28} {num_params(sub)}")

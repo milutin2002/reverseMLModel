@@ -1,8 +1,17 @@
+
 # Usage: make <target> [MODEL="name1 name2"]   (no MODEL = every folder in models/)
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 MODEL ?=
 
-.PHONY: capture overview info clean
+.PHONY: parts export capture overview info clean
+
+# PyTorch parts of build_model()'s model, to choose a PART
+parts:
+	$(PYTHON) main.py parts $(MODEL)
+
+# models/<name>/build_model.py -> models/<name>/<name>.onnx (+ inputs/<name>.npz)
+export:
+	$(PYTHON) main.py export $(MODEL)
 
 capture:
 	$(PYTHON) main.py capture $(MODEL)

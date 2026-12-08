@@ -15,6 +15,10 @@ venv/
 *.onnx
 *.onnx.data
 *.pt
-models/
+# under models/ keep only each folder's build_model.py and inputs/
+models/*/*
+!models/*/build_model.py
+!models/*/inputs/
+models/*/inputs/*.npz
 intermediates/
 weights/

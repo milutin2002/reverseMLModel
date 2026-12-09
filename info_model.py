@@ -79,6 +79,22 @@ def module_path(n):
     return n.name
 
 
+def module_name(n):
+    """Dotted PyTorch module of a node: /model.22/cv2.0/cv2.0.0/conv/Conv -> model.22.cv2.0.0.conv"""
+    scopes = module_path(n).strip("/").split("/")[:-1]
+    names = []
+    for prev, s in zip([None] + scopes, scopes):
+        # children of a Sequential repeat the parent's name (cv2.0/cv2.0.0)
+        if prev is not None and s.startswith(prev + "."):
+            names.pop()
+        names.append(s)
+    return ".".join(names)
+
+
+def in_part(n, part):
+    return (module_name(n) + ".").startswith(part + ".")
+
+
 def load_tensor_info(g):
     dim_info = {}
     for vi in [*g.input, *g.value_info, *g.output]:
@@ -175,14 +191,19 @@ def random_feeds(session, seed=0):
     return feeds
 
 
-def capture_session(model_path):
-    """Session that exposes every node output as a graph output."""
+def capture_session(model_path, part=None):
+    """Session that exposes every node output (or only those inside `part`) as a graph output."""
     model = onnx.load(model_path)
     out_names = [o.name for o in model.graph.output]
-    node_outs = [(node.op_type, out) for node in model.graph.node for out in node.output if out]
+    all_outs = [(node, out) for node in model.graph.node for out in node.output if out]
+    # keep the whole-model index, so a part's files are numbered like a full capture
+    node_outs = [(i, node.op_type, out) for i, (node, out) in enumerate(all_outs)
+                 if part is None or in_part(node, part)]
+    if not node_outs:
+        raise SystemExit(f"{model_path}: no nodes in part '{part}', see `make parts` for names")
 
     existing = set(out_names)
-    for _, name in node_outs:
+    for _, _, name in node_outs:
         if name not in existing:
             model.graph.output.append(onnx.ValueInfoProto(name=name))
             existing.add(name)
@@ -194,15 +215,18 @@ def capture_session(model_path):
 
 
 def save_intermediates(session, node_outs, out_names, feeds, inter_dir, output_dir):
+    """Pass output_dir=None to skip saving the model outputs."""
     os.makedirs(inter_dir, exist_ok=True)
-    os.makedirs(output_dir, exist_ok=True)
 
-    names = [n for _, n in node_outs]
+    names = [n for _, _, n in node_outs]
     results = dict(zip(names, session.run(names, feeds)))
 
-    for i, (op, name) in enumerate(node_outs):
+    for i, op, name in node_outs:
         np.save(os.path.join(inter_dir, f"{i:05d}_{op}_{safe_name(name)}.npy"), results[name])
 
+    if output_dir is None:
+        return
+    os.makedirs(output_dir, exist_ok=True)
     missing = [n for n in out_names if n not in results]
     if missing:  # graph outputs that are also graph inputs/initializers
         results.update(zip(missing, session.run(missing, feeds)))

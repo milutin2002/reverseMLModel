@@ -1,4 +1,16 @@
+# core: overview, info, capture
 numpy>=2.0
 onnx>=1.16
 onnxruntime>=1.18
 opencv-python>=4.8
+
+# parts, export
+torch>=2.6
+torchvision>=0.21
+
+# models/yolov8n, models/yolov8n_export
+ultralytics>=8.3
+
+# models/qwen3_vl
+transformers>=5.2
+pillow>=10.0

@@ -2,6 +2,7 @@
 # Usage: make <target> [MODEL="name1 name2"]   (no MODEL = every folder in models/)
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 MODEL ?=
+PART ?=
 
 .PHONY: parts export capture overview info clean
 
@@ -13,8 +14,9 @@ parts:
 export:
 	$(PYTHON) main.py export $(MODEL)
 
+# every intermediate, or only those inside PART="model.22 model.0.conv"
 capture:
-	$(PYTHON) main.py capture $(MODEL)
+	$(PYTHON) main.py capture $(MODEL) $(if $(PART),--part $(PART))
 
 overview:
 	$(PYTHON) main.py overview $(MODEL)

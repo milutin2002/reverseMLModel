@@ -7,10 +7,11 @@ models/<name>/
     inputs/            images, .npy or .npz (one key per model input) files
     weights/           written by `info`
     info.json          written by `info`
-    intermediates/<input>/  written by `capture`
+    intermediates/<input>/  written by `capture`  (<input>/<part>/ with --part)
     output/<input>/         written by `capture`
 
 Usage: python main.py {parts,export,capture,overview,info} [model ...]   (no model = all)
+       python main.py capture [model ...] --part model.22 [part ...]
 
 overview/info/capture export first when the folder has build_model.py but no .onnx yet.
 """
@@ -85,8 +86,8 @@ def resolve_models(names, need_onnx=True):
     return models
 
 
-def cmd_capture(name, model_dir, onnx_path):
-    session, node_outs, out_names = capture_session(onnx_path)
+def cmd_capture(name, model_dir, onnx_path, part=None):
+    session, node_outs, out_names = capture_session(onnx_path, part)
     input_dir = os.path.join(model_dir, "inputs")
     files = sorted(f for f in glob.glob(os.path.join(input_dir, "*"))
                    if os.path.splitext(f)[1].lower() in INPUT_EXTS)
@@ -99,9 +100,10 @@ def cmd_capture(name, model_dir, onnx_path):
     for stem, path in jobs:
         feeds = load_feeds(path, session) if path else random_feeds(session)
         save_intermediates(session, node_outs, out_names, feeds,
-                           os.path.join(model_dir, "intermediates", stem),
-                           os.path.join(model_dir, "output", stem))
-        print(f"[{name}] captured {len(node_outs)} intermediates for '{stem}'")
+                           os.path.join(model_dir, "intermediates", stem, part or ""),
+                           None if part else os.path.join(model_dir, "output", stem))
+        print(f"[{name}] captured {len(node_outs)} intermediates for '{stem}'"
+              + (f" in {part}" if part else ""))
 
 
 def cmd_overview(name, model_dir, onnx_path):
@@ -145,13 +147,20 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=COMMANDS)
     p.add_argument("models", nargs="*", help="model folder names under models/ (default: all)")
+    p.add_argument("--part", nargs="+", help="capture only these submodules, e.g. model.22")
     args = p.parse_args(argv)
+    if args.part and args.command != "capture":
+        p.error("--part only works with capture")
     exporting = args.command in ("export", "parts")  # both use build_model.py, not the .onnx
     models = resolve_models(args.models, need_onnx=not exporting)
     if exporting and not args.models:  # all: only folders that can be exported
         models = [m for m in models if os.path.isfile(os.path.join(m[1], BUILD_FILE))]
     for name, model_dir, onnx_path in models:
-        COMMANDS[args.command](name, model_dir, onnx_path)
+        if args.part:
+            for part in args.part:
+                cmd_capture(name, model_dir, onnx_path, part)
+        else:
+            COMMANDS[args.command](name, model_dir, onnx_path)
 
 
 if __name__ == "__main__":

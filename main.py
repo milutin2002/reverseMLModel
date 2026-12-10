@@ -10,16 +10,18 @@ models/<name>/
     intermediates/<input>/  written by `capture`  (<input>/<part>/ with --part)
     output/<input>/         written by `capture`
 
-Usage: python main.py {parts,export,capture,overview,info} [model ...]   (no model = all)
+Usage: python main.py {parts,export,capture,overview,info,fp16} [model ...]   (no model = all)
        python main.py capture [model ...] --part model.22 [part ...]
 
-overview/info/capture export first when the folder has build_model.py but no .onnx yet.
+fp16 writes an fp16 copy of the model to models/<name>_fp16/, usable like any other model.
+overview/info/capture/fp16 export first when the folder has build_model.py but no .onnx yet.
 """
 import argparse
 import glob
 import importlib.util
 import json
 import os
+import shutil
 import sys
 
 from block import group_blocks, find_repeats
@@ -30,6 +32,7 @@ from model_overview import overview, torch_overview
 MODELS_DIR = "models"
 INPUT_EXTS = IMAGE_EXTS | {".npy", ".npz"}
 BUILD_FILE = "build_model.py"
+FP16_SUFFIX = "_fp16"
 
 
 def find_onnx(model_dir, name):
@@ -86,15 +89,18 @@ def resolve_models(names, need_onnx=True):
     return models
 
 
+def input_files(model_dir):
+    return sorted(f for f in glob.glob(os.path.join(model_dir, "inputs", "*"))
+                  if os.path.splitext(f)[1].lower() in INPUT_EXTS)
+
+
 def cmd_capture(name, model_dir, onnx_path, part=None):
     session, node_outs, out_names = capture_session(onnx_path, part)
-    input_dir = os.path.join(model_dir, "inputs")
-    files = sorted(f for f in glob.glob(os.path.join(input_dir, "*"))
-                   if os.path.splitext(f)[1].lower() in INPUT_EXTS)
+    files = input_files(model_dir)
 
     jobs = [(os.path.splitext(os.path.basename(f))[0], f) for f in files]
     if not jobs:
-        print(f"[{name}] no files in {input_dir}, using a random input")
+        print(f"[{name}] no files in {model_dir}/inputs, using a random input")
         jobs = [("random", None)]
 
     for stem, path in jobs:
@@ -140,7 +146,25 @@ def cmd_parts(name, model_dir, onnx_path):
     torch_overview(load_build_module(name, model_dir).build_model())
 
 
-COMMANDS = {"parts": cmd_parts, "export": cmd_export, "capture": cmd_capture, "overview": cmd_overview, "info": cmd_info}
+def cmd_fp16(name, model_dir, onnx_path):
+    from fp16 import convert_fp16, compare
+
+    out_name = name + FP16_SUFFIX
+    out_dir = os.path.join(MODELS_DIR, out_name)
+    out_path = os.path.join(out_dir, f"{out_name}.onnx")
+    input_dir = os.path.join(out_dir, "inputs")
+    os.makedirs(input_dir, exist_ok=True)
+    print(f"[{name}] converting {onnx_path} to fp16")
+    convert_fp16(onnx_path, out_path)
+    files = input_files(model_dir)
+    for f in files:
+        shutil.copy2(f, input_dir)
+    compare(onnx_path, out_path, files[0] if files else None)
+    print(f"[{name}] wrote {out_path}")
+
+
+COMMANDS = {"parts": cmd_parts, "export": cmd_export, "capture": cmd_capture, "overview": cmd_overview, "info": cmd_info,
+            "fp16": cmd_fp16}
 
 
 def main(argv=None):
@@ -152,7 +176,15 @@ def main(argv=None):
     if args.part and args.command != "capture":
         p.error("--part only works with capture")
     exporting = args.command in ("export", "parts")  # both use build_model.py, not the .onnx
-    models = resolve_models(args.models, need_onnx=not exporting)
+    names = args.models
+    if args.command == "fp16":
+        done = [n for n in names if n.endswith(FP16_SUFFIX)]
+        if done:
+            p.error(f"already fp16: {' '.join(done)}")
+        if not names:  # all: every model that is not already an fp16 copy
+            names = sorted(d for d in os.listdir(MODELS_DIR)
+                           if os.path.isdir(os.path.join(MODELS_DIR, d)) and not d.endswith(FP16_SUFFIX))
+    models = resolve_models(names, need_onnx=not exporting)
     if exporting and not args.models:  # all: only folders that can be exported
         models = [m for m in models if os.path.isfile(os.path.join(m[1], BUILD_FILE))]
     for name, model_dir, onnx_path in models:

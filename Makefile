@@ -4,7 +4,7 @@ PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 MODEL ?=
 PART ?=
 
-.PHONY: parts export capture overview info clean
+.PHONY: parts export capture overview info fp16 clean
 
 # PyTorch parts of build_model()'s model, to choose a PART
 parts:
@@ -23,6 +23,10 @@ overview:
 
 info:
 	$(PYTHON) main.py info $(MODEL)
+
+# models/<name>/<name>.onnx -> models/<name>_fp16/<name>_fp16.onnx
+fp16:
+	$(PYTHON) main.py fp16 $(MODEL)
 
 # remove generated files (weights, intermediates, output, info.json) for MODEL or all
 clean:

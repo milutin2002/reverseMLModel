@@ -20,5 +20,7 @@ models/*/*
 !models/*/build_model.py
 !models/*/inputs/
 models/*/inputs/*.npz
+# fp16 copies are generated, inputs included
+models/*_fp16/
 intermediates/
 weights/

@@ -166,7 +166,8 @@ def load_feeds(path, session):
     ext = os.path.splitext(path)[1].lower()
     if ext == ".npz":
         data = np.load(path)
-        return {i.name: data[i.name] for i in inputs}
+        # cast, so inputs saved for an fp32 model also work with its fp16 copy
+        return {i.name: data[i.name].astype(NP_DTYPES.get(i.type, data[i.name].dtype)) for i in inputs}
     if len(inputs) != 1:
         raise ValueError(f"{path}: model has {len(inputs)} inputs, use an .npz with keys "
                          f"{[i.name for i in inputs]}")

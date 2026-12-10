@@ -37,6 +37,7 @@ make export   MODEL=yolov8n                  # 2. convert it to ONNX
 make overview MODEL=yolov8n                  # 3. summary of the ONNX graph
 make capture  MODEL=yolov8n                  # 4. save every intermediate tensor
 make capture  MODEL=yolov8n PART=model.22    #    ...or only those of one submodule
+make fp16     MODEL=yolov8n                  # 5. optional: make an fp16 copy
 ```
 
 Load a result in Python:
@@ -55,9 +56,10 @@ x = np.load("models/yolov8n/intermediates/cat/00000_Conv__model.0_conv_Conv_outp
 | `make overview` | Prints parameters, op types and blocks of the ONNX graph | nothing |
 | `make info` | Prints every node, and the blocks that repeat | `info.json`, `weights/` |
 | `make capture` | Runs every input and saves the tensors | `intermediates/`, `output/` |
+| `make fp16` | Converts the `.onnx` from fp32 to fp16 and reports the difference | `models/<name>_fp16/` |
 | `make clean` | Deletes what `info` and `capture` wrote; keeps the `.onnx` and inputs | |
 
-`parts` and `export` need a `build_model.py`. `overview`, `info` and `capture` need an `.onnx`,
+`parts` and `export` need a `build_model.py`. `overview`, `info`, `capture` and `fp16` need an `.onnx`,
 and export one first if there is only a `build_model.py`. They reuse an existing `.onnx`, so run
 `make export` again after changing `build_model.py`.
 
@@ -84,10 +86,30 @@ Names are the ones `make parts` prints, and can go deeper than it shows.
 - Files go to `intermediates/<input>/<part>/`, numbered as in a full capture. `output/` is not written.
 - A few `Constant` nodes have no module name in the ONNX file, so they are left out.
 
+### Converting to fp16
+
+```
+make fp16    MODEL=yolov8n            # -> models/yolov8n_fp16/yolov8n_fp16.onnx
+make capture MODEL=yolov8n_fp16       # the copy works like any other model
+```
+
+Float inputs, weights and outputs become fp16, and the inputs are copied too. The original is not
+changed. Ops that don't support fp16 stay in fp32, with `Cast` nodes around them. On the CPU,
+ONNX Runtime may still compute in fp32 and round each result to fp16, so code that runs entirely in
+fp16 (your own GPU kernels, for example) can differ a little more than shown here.
+
+`make fp16` prints the size of both models and the difference between their outputs on the first
+file in `inputs/`, and reports any NaN or infinity. Results on `cat.jpg`:
+
+| Model | fp32 | fp16 | Relative error | Effect |
+|---|---|---|---|---|
+| `yolov8n` | 12.8 MB | 6.5 MB | 0.04% | same 10 raw detections above 0.25, boxes moved by at most 0.46 px |
+| `qwen3_5_visual` | 405.8 MB | 203.2 MB | 0.39% | same first 60 tokens generated, with the language model kept in fp32 |
+
 ### Without make
 
 ```
-python main.py {parts,export,capture,overview,info} [model ...]
+python main.py {parts,export,capture,overview,info,fp16} [model ...]
 python main.py capture yolov8n --part model.2 model.22
 ```
 
@@ -117,6 +139,8 @@ models/<name>/
     intermediates/<input>/<part>/   one submodule's outputs   (make capture PART=...)
     output/<input>/                 model outputs             (make capture)
 ```
+
+`make fp16` creates `models/<name>_fp16/`, with the same layout but no `build_model.py`.
 
 ### Inputs
 
@@ -157,13 +181,36 @@ There are two ways to select a part:
 |---|---|---|
 | `yolov8n` | YOLOv8n, BatchNorm kept as separate ops | all commands |
 | `yolov8n_export` | YOLOv8n, BatchNorm fused into Conv | all commands |
-| `qwen3_vl` | Qwen vision-language model, structure only | `make parts` only, work in progress |
+| `qwen3_5_visual` | Vision encoder of Qwen3.5-0.8B, fp32 | all commands |
+| `qwen3_vl` | All of Qwen3.5-0.8B, structure only, without weights | `make parts` only |
 
-`qwen3_vl` cannot be exported yet, so `export`, `overview`, `info` and `capture` stop with an error
-when they reach it. Use `MODEL=` to choose the other models.
+`qwen3_vl` cannot be exported, so `export`, `overview`, `info`, `capture` and `fp16` stop with an
+error when they reach it. Use `MODEL=` to choose the other models.
+
+### Qwen3.5 vision encoder
+
+```
+make export  MODEL=qwen3_5_visual                         # the first run downloads about 1.7 GB
+make capture MODEL=qwen3_5_visual PART=visual.blocks.0    # one of the 12 blocks
+```
+
+It turns an image into the visual tokens that the language model reads:
+
+| Step | Output shape |
+|---|---|
+| Input patches, 16x16 pixels each | (256, 1536) |
+| `visual.patch_embed`, then position embedding | (256, 768) |
+| `visual.blocks.0` to `visual.blocks.11` | (256, 768) |
+| `visual.merger` | (64, 1024) |
+
+- Set `IMAGE` and `SIZE` in its `build_model.py`. The size becomes fixed in the `.onnx`, so run
+  `make export` again after changing either one. Both sides should be multiples of 32.
+- Don't put images in its `inputs/` folder. `capture` needs the `.npz` that `make export` writes.
+- A full capture is about 1,800 files and 1 GB. Use `PART` to save less.
 
 ## Limits
 
 - Models over about 2 GB cannot be captured (protobuf limit).
 - `capture` holds all the selected tensors in memory at once. Use `PART` for large models.
 - Inference runs on the CPU.
+- `make fp16` is for fp32 models. Large values can overflow in fp16, so check the difference it prints.

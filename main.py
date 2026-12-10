@@ -120,13 +120,8 @@ def cmd_overview(name, model_dir, onnx_path):
 def cmd_info(name, model_dir, onnx_path):
     g = load_model(onnx_path)
     records = load_tensor_info(g)
-    for record in records:
-        print(record)
 
     blocks = group_blocks(records, 2)
-    for k, items in blocks.items():
-        print(f"{k} : {[r['op_type'] for r in items]}")
-
     repeats = {sig: keys for sig, keys in find_repeats(blocks).items() if len(keys) > 1}
     print(f"repeated block signatures: {len(repeats)}")
     for keys in repeats.values():

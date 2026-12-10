@@ -13,6 +13,8 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 def attr_value(a):
     v = helper.get_attribute_value(a)
+    if isinstance(v, onnx.TensorProto):  # describe it, without its raw bytes
+        return {"shape": list(v.dims), "dtype": dtype_name(v.data_type)}
     return v.decode() if isinstance(v, bytes) else v
 
 

@@ -54,7 +54,7 @@ x = np.load("models/yolov8n/intermediates/cat/00000_Conv__model.0_conv_Conv_outp
 | `make parts` | Lists the PyTorch submodules, two levels deep, with parameter counts | nothing |
 | `make export` | Converts `build_model.py` to ONNX and checks the output matches PyTorch | `<name>.onnx`, `inputs/<name>.npz` |
 | `make overview` | Prints parameters, op types and blocks of the ONNX graph | nothing |
-| `make info` | Prints every node, and the blocks that repeat | `info.json`, `weights/` |
+| `make info` | Saves details of every node and all the weights; prints only the blocks that repeat | `info.json`, `weights/` |
 | `make capture` | Runs every input and saves the tensors | `intermediates/`, `output/` |
 | `make fp16` | Converts the `.onnx` from fp32 to fp16 and reports the difference | `models/<name>_fp16/` |
 | `make clean` | Deletes what `info` and `capture` wrote; keeps the `.onnx` and inputs | |

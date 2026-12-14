@@ -124,10 +124,9 @@ def load_tensor_info(g):
     return records
 
 
-def save_weights(g, out_dir):
-    os.makedirs(out_dir, exist_ok=True)
-    for w in g.initializer:
-        np.save(os.path.join(out_dir, safe_name(w.name)), numpy_helper.to_array(w))
+def save_weights(g, path):
+    """Save every weight to one .npz."""
+    np.savez(path, **{safe_name(w.name): numpy_helper.to_array(w) for w in g.initializer})
 
 
 # ---------------------------------------------------------------- inputs
@@ -224,8 +223,8 @@ def save_intermediates(session, node_outs, out_names, feeds, inter_dir, output_d
     names = [n for _, _, n in node_outs]
     results = dict(zip(names, session.run(names, feeds)))
 
-    for i, op, name in node_outs:
-        np.save(os.path.join(inter_dir, f"{i:05d}_{op}_{safe_name(name)}.npy"), results[name])
+    np.savez(os.path.join(inter_dir, "intermediates.npz"),
+             **{f"{i:05d}_{op}_{safe_name(name)}": results[name] for i, op, name in node_outs})
 
     if output_dir is None:
         return

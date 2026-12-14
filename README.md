@@ -44,7 +44,9 @@ Load a result in Python:
 
 ```python
 import numpy as np
-x = np.load("models/yolov8n/intermediates/cat/00000_Conv__model.0_conv_Conv_output_0.npy")
+data = np.load("models/yolov8n/intermediates/cat/intermediates.npz")
+print(data.files)                                         # every name
+x = data["00000_Conv__model.0_conv_Conv_output_0"]        # loads only this one
 ```
 
 ## Commands
@@ -54,10 +56,12 @@ x = np.load("models/yolov8n/intermediates/cat/00000_Conv__model.0_conv_Conv_outp
 | `make parts` | Lists the PyTorch submodules, two levels deep, with parameter counts | nothing |
 | `make export` | Converts `build_model.py` to ONNX and checks the output matches PyTorch | `<name>.onnx`, `inputs/<name>.npz` |
 | `make overview` | Prints parameters, op types and blocks of the ONNX graph | nothing |
-| `make info` | Saves details of every node and all the weights; prints only the blocks that repeat | `info.json`, `weights/` |
+| `make info` | Saves details of every node and all the weights; prints only the blocks that repeat | `info.json`, `weights.npz` |
 | `make capture` | Runs every input and saves the tensors | `intermediates/`, `output/` |
 | `make fp16` | Converts the `.onnx` from fp32 to fp16 and reports the difference | `models/<name>_fp16/` |
-| `make clean` | Deletes what `info` and `capture` wrote; keeps the `.onnx` and inputs | |
+| `make draw` | Draws the model's pipeline from `info.json`; `DEPTH=n` for smaller stages | `pipeline.dot`, `pipeline.svg` |
+| `make mem` | Converts every `.npz` of the model to `.mem` files (one hex byte per line); `NPZ=path` for one file, `BATCH=n` to also split by batch | `<file>_mem/` next to each `.npz` |
+| `make clean` | Deletes what `info`, `capture` and `draw` wrote; keeps the `.onnx` and inputs | |
 
 `parts` and `export` need a `build_model.py`. `overview`, `info`, `capture` and `fp16` need an `.onnx`,
 and export one first if there is only a `build_model.py`. They reuse an existing `.onnx`, so run
@@ -83,7 +87,7 @@ Names are the ones `make parts` prints, and can go deeper than it shows.
 
 - The whole model still runs, so the input is the same for every part. Only that part's tensors are
   kept, which saves memory and disk.
-- Files go to `intermediates/<input>/<part>/`, numbered as in a full capture. `output/` is not written.
+- They go to `intermediates/<input>/<part>/intermediates.npz`, numbered as in a full capture. `output/` is not written.
 - A few `Constant` nodes have no module name in the ONNX file, so they are left out.
 
 ### Converting to fp16
@@ -106,21 +110,85 @@ file in `inputs/`, and reports any NaN or infinity. Results on `cat.jpg`:
 | `yolov8n` | 12.8 MB | 6.5 MB | 0.04% | same 10 raw detections above 0.25, boxes moved by at most 0.46 px |
 | `qwen3_5_visual` | 405.8 MB | 203.2 MB | 0.39% | same first 60 tokens generated, with the language model kept in fp32 |
 
+### Drawing the pipeline: `DEPTH`
+
+```
+make info MODEL=yolov8n                    # draw reads only info.json
+make draw MODEL=yolov8n                    # one box per top-level module (model.0, model.1, ...)
+make draw MODEL=qwen3_5_visual DEPTH=2     # one box per submodule (visual/blocks.0, ...)
+```
+
+Each box is a stage: the nodes whose module path starts the same way, up to `DEPTH` levels. It
+shows the number of nodes and parameters and its most common ops. An arrow is a tensor made in one
+stage and used in another, labelled with its shape and type (`?` for unknown sizes). The model
+inputs come from the `input` oval. Tensors that no node uses go to the `output` oval.
+
+It writes `pipeline.dot` and, if Graphviz (`dot`) is installed, `pipeline.svg`. Models without
+`info.json` are skipped with a message.
+
+`pipeline.py` keeps the two steps apart, so you can use the pipeline in your own code:
+
+```python
+import json
+from pipeline import build_pipeline, to_dot
+
+records = json.load(open("models/yolov8n/info.json"))
+p = build_pipeline(records, depth=1)   # {"inputs", "outputs", "stages", "edges"}
+p["stages"][0]   # {"name": "model.0", "nodes": 4, "ops": {"Conv": 1, ...}, "params": 496}
+p["edges"][0]    # {"src": "input", "dst": "model.0", "tensors": [{"name", "shape", "dtype"}]}
+```
+
+### Converting to `.mem`: `NPZ`, `BATCH`
+
+```
+make mem                                     # every .npz under models/
+make mem MODEL=yolov8n                       # every .npz of one model
+make mem NPZ=models/yolov8n/weights.npz      # one file
+make mem MODEL=yolov8n BATCH=4               # also one file per batch item
+```
+
+Each `<file>.npz` gets a folder `<file>_mem/` next to it, with one `<tensor>.mem` per tensor: the
+tensor's raw bytes, one byte per line as two hex digits (`00`, `c0`, `ae`, ...). This covers
+`weights.npz`, `inputs/<name>.npz` and `intermediates/<input>/intermediates.npz`. Run `make info`,
+`make export` or `make capture` first to create them.
+
+- float64 tensors are written as float32.
+- float32 tensors whose name ends in `.qscale` also get `<tensor>.bf16.mem`, with only the top 2
+  bytes of each value (bfloat16).
+- With `BATCH=n`, a tensor whose first dimension is `n` also gets one `B<i>.<tensor>.mem` per item.
+- `model.embed_tokens.weight` is skipped, and so is every `model.layers.<N>.*` except layer 0.
+- For each tensor it prints the shape reversed ("HC shape"), the type, and the smallest and largest
+  value.
+
+If a model has no `.npz` files, `make mem` does nothing, prints nothing and still succeeds. If
+`NPZ=` names a missing file, it creates the empty `_mem` folder and then fails.
+
+The conversion itself is `npz2mem.py`, which you can also run directly:
+
+```
+python npz2mem.py models/yolov8n/weights.npz models/yolov8n/weights_mem   # folder must exist
+python npz2mem.py models/yolov8n/weights.npz model.0.conv.weight           # one tensor -> ./model.0.conv.weight.mem
+```
+
 ### Without make
 
 ```
-python main.py {parts,export,capture,overview,info,fp16} [model ...]
+python main.py {parts,export,capture,overview,info,fp16,draw} [model ...]
 python main.py capture yolov8n --part model.2 model.22
 ```
 
 ## Reading the results
 
-Intermediates are named `<number>_<op>_<tensor>.npy`, numbered in graph order:
+All intermediates of one input are in one `intermediates.npz`, named `<number>_<op>_<tensor>` and
+numbered in graph order:
 
 ```
-00000_Conv__model.0_conv_Conv_output_0.npy
-00001_BatchNormalization__model.0_bn_BatchNormalization_output_0.npy
+00000_Conv__model.0_conv_Conv_output_0
+00001_BatchNormalization__model.0_bn_BatchNormalization_output_0
 ```
+
+`weights.npz` has every weight, under its name in the model (`model.0.conv.weight`). Both kinds of
+`.npz` are uncompressed. Model outputs stay as one `.npy` each, in `output/<input>/`.
 
 `info.json` has one record per node: its op type, module path, attributes, and the shape and type of
 each input and output.
@@ -134,10 +202,12 @@ models/<name>/
     <name>.onnx                     the model (or exactly one *.onnx in the folder)
     inputs/                         inputs to capture
     info.json                       node records              (make info)
-    weights/                        weights as .npy           (make info)
+    weights.npz                     every weight              (make info)
     intermediates/<input>/          every node output         (make capture)
     intermediates/<input>/<part>/   one submodule's outputs   (make capture PART=...)
     output/<input>/                 model outputs             (make capture)
+    pipeline.dot, pipeline.svg      stages and tensors between them  (make draw)
+    <file>_mem/                     .mem files, next to each .npz  (make mem)
 ```
 
 `make fp16` creates `models/<name>_fp16/`, with the same layout but no `build_model.py`.
@@ -206,7 +276,7 @@ It turns an image into the visual tokens that the language model reads:
 - Set `IMAGE` and `SIZE` in its `build_model.py`. The size becomes fixed in the `.onnx`, so run
   `make export` again after changing either one. Both sides should be multiples of 32.
 - Don't put images in its `inputs/` folder. `capture` needs the `.npz` that `make export` writes.
-- A full capture is about 1,800 files and 1 GB. Use `PART` to save less.
+- A full capture is about 1,700 tensors and 1 GB. Use `PART` to save less.
 
 ## Limits
 

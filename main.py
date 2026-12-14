@@ -5,13 +5,15 @@ models/<name>/
     <name>.pt          weights used by build_model.py
     <name>.onnx        the model (any single *.onnx in the folder also works)
     inputs/            images, .npy or .npz (one key per model input) files
-    weights/           written by `info`
+    weights.npz        written by `info`
+    pipeline.dot/.svg  written by `draw` (from info.json only)
     info.json          written by `info`
     intermediates/<input>/  written by `capture`  (<input>/<part>/ with --part)
     output/<input>/         written by `capture`
 
-Usage: python main.py {parts,export,capture,overview,info,fp16} [model ...]   (no model = all)
+Usage: python main.py {parts,export,capture,overview,info,fp16,draw} [model ...]   (no model = all)
        python main.py capture [model ...] --part model.22 [part ...]
+       python main.py draw [model ...] --depth 2
 
 fp16 writes an fp16 copy of the model to models/<name>_fp16/, usable like any other model.
 overview/info/capture/fp16 export first when the folder has build_model.py but no .onnx yet.
@@ -28,6 +30,7 @@ from block import group_blocks, find_repeats
 from info_model import (load_model, load_tensor_info, save_weights, capture_session,
                         load_feeds, random_feeds, save_intermediates, IMAGE_EXTS)
 from model_overview import overview, torch_overview
+from pipeline import build_pipeline, write_pipeline
 
 MODELS_DIR = "models"
 INPUT_EXTS = IMAGE_EXTS | {".npy", ".npz"}
@@ -129,8 +132,22 @@ def cmd_info(name, model_dir, onnx_path):
 
     with open(os.path.join(model_dir, "info.json"), "w") as f:
         json.dump(records, f, indent=1, default=str)
-    save_weights(g, os.path.join(model_dir, "weights"))
-    print(f"[{name}] wrote info.json and {len(g.initializer)} weights to {model_dir}")
+    save_weights(g, os.path.join(model_dir, "weights.npz"))
+    print(f"[{name}] wrote info.json and weights.npz ({len(g.initializer)} weights) to {model_dir}")
+
+
+def cmd_draw(name, model_dir, onnx_path, depth=1):
+    info_path = os.path.join(model_dir, "info.json")
+    if not os.path.isfile(info_path):
+        print(f"[{name}] skipped: no {info_path}, run `make info MODEL={name}` first")
+        return
+    with open(info_path) as f:
+        records = json.load(f)
+    pipeline = build_pipeline(records, depth)
+    paths = write_pipeline(pipeline, os.path.join(model_dir, "pipeline.dot"), f"{name} (depth {depth})")
+    print(f"[{name}] {len(pipeline['stages'])} stages, {len(pipeline['edges'])} edges -> {', '.join(paths)}")
+    if len(paths) == 1:
+        print(f"[{name}] Graphviz `dot` not found, so only the .dot file was written")
 
 
 def cmd_export(name, model_dir, onnx_path):
@@ -159,7 +176,7 @@ def cmd_fp16(name, model_dir, onnx_path):
 
 
 COMMANDS = {"parts": cmd_parts, "export": cmd_export, "capture": cmd_capture, "overview": cmd_overview, "info": cmd_info,
-            "fp16": cmd_fp16}
+            "fp16": cmd_fp16, "draw": cmd_draw}
 
 
 def main(argv=None):
@@ -167,10 +184,14 @@ def main(argv=None):
     p.add_argument("command", choices=COMMANDS)
     p.add_argument("models", nargs="*", help="model folder names under models/ (default: all)")
     p.add_argument("--part", nargs="+", help="capture only these submodules, e.g. model.22")
+    p.add_argument("--depth", type=int, default=1, help="draw: module levels per stage (default 1)")
     args = p.parse_args(argv)
     if args.part and args.command != "capture":
         p.error("--part only works with capture")
-    exporting = args.command in ("export", "parts")  # both use build_model.py, not the .onnx
+    if args.depth < 1:
+        p.error("--depth must be at least 1")
+    # export and parts use build_model.py, draw uses info.json: none needs the .onnx
+    exporting = args.command in ("export", "parts")
     names = args.models
     if args.command == "fp16":
         done = [n for n in names if n.endswith(FP16_SUFFIX)]
@@ -179,7 +200,7 @@ def main(argv=None):
         if not names:  # all: every model that is not already an fp16 copy
             names = sorted(d for d in os.listdir(MODELS_DIR)
                            if os.path.isdir(os.path.join(MODELS_DIR, d)) and not d.endswith(FP16_SUFFIX))
-    models = resolve_models(names, need_onnx=not exporting)
+    models = resolve_models(names, need_onnx=not exporting and args.command != "draw")
     if exporting and not args.models:  # all: only folders that can be exported
         models = [m for m in models if os.path.isfile(os.path.join(m[1], BUILD_FILE))]
     for name, model_dir, onnx_path in models:
@@ -187,7 +208,10 @@ def main(argv=None):
             for part in args.part:
                 cmd_capture(name, model_dir, onnx_path, part)
         else:
-            COMMANDS[args.command](name, model_dir, onnx_path)
+            if args.command == "draw":
+                cmd_draw(name, model_dir, onnx_path, args.depth)
+            else:
+                COMMANDS[args.command](name, model_dir, onnx_path)
 
 
 if __name__ == "__main__":
